@@ -1,8 +1,10 @@
-// LCCertBadge — LiveContainer 宿主插件：签名倒计时卡片（中文，桌面小组件风格）
+// LCCertBadge — LiveContainer 宿主插件：签名倒计时卡片 + 桌面组件数据桥（中文）
 // 在 LC 界面里显示一张小组件风格的卡片：圆环进度 + 剩余天数大数字 +
-// 到期日期 + 状态文字，和桌面小组件一个样。到期时间直接读 LC 自己的
-// embedded.mobileprovision（描述文件），是真实值，续期后自动变。
-// 卡片可拖动，位置会记住；点卡片切换紧凑/详细两种样式。
+// 到期日期 + 状态文字。到期时间直接读 LC 自己的 embedded.mobileprovision
+// （描述文件），是真实值，续期后自动变。卡片可拖动，点按切换紧凑/详细。
+// 数据桥：LC 打开/回到前台时，若到期时间变了（比如刚续期），自动调用
+// 快捷指令「签名同步」把真实到期时间传给 Scripting 桌面小组件，
+// 桌面组件显示的就是真值。只读描述文件，不改任何 LC 数据。
 //
 // 安装：dylib 导入 LC 的 Tweaks 全局目录 → 签名 → 开发者设置开
 // 「Load Tweaks to LiveContainer Itself」→ 划掉 LC 重开。
@@ -74,6 +76,22 @@ static void LCCBLayout(void) {
     gTitleLabel.font = [UIFont systemFontOfSize:gCompact ? 10 : 11];
     gDetailLabel.hidden = gCompact;
     gDetailLabel.frame = CGRectMake(6, 118, w - 12, 44);
+}
+
+// 数据桥：到期时间变化时，把真实到期时间（毫秒时间戳）经快捷指令
+// 「签名同步」传给 Scripting 桌面小组件。只在变化时发送，避免每次打开都跳。
+static void LCCBSyncToWidget(void) {
+    if (!gExpiry) return;
+    long long epochMs = (long long)([gExpiry timeIntervalSince1970] * 1000.0);
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    long long lastSent = [ud longLongForKey:@"LCCertBadgeLastSentExpiry"];
+    if (lastSent == epochMs) return;
+    NSString *urlText = [NSString stringWithFormat:
+        @"shortcuts://run-shortcut?name=%%E7%%AD%%BE%%E5%%90%%8D%%E5%%90%%8C%%E6%%AD%%A5&input=text&text=%lld", epochMs];
+    NSURL *url = [NSURL URLWithString:urlText];
+    if (!url) return;
+    [ud setLongLong:epochMs forKey:@"LCCertBadgeLastSentExpiry"];
+    [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:nil];
 }
 
 static void LCCBRefresh(void) {
@@ -222,6 +240,16 @@ static void LCCBInstall(void) {
     LCCBLoadProfile();
     LCCBLayout();
     LCCBRefresh();
+    LCCBSyncToWidget();
+
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
+                                                      object:nil
+                                                       queue:[NSOperationQueue mainQueue]
+                                                  usingBlock:^(NSNotification *note) {
+        LCCBLoadProfile();
+        LCCBRefresh();
+        LCCBSyncToWidget();
+    }];
 
     static dispatch_once_t once;
     dispatch_once(&once, ^{
