@@ -1,23 +1,26 @@
-// LCCertBadge — LiveContainer 宿主插件：签名倒计时徽标（中文）
-// 注入 LC 本体后，在界面右下角显示一个小徽标，实时显示当前证书还剩几天。
-// 到期时间直接读 LC 自己的 embedded.mobileprovision（描述文件），是真实值，
-// 续期后自动变，不用手动设置。点徽标展开详情（到期日期、已用百分比），再点收起。
+// LCCertBadge — LiveContainer 宿主插件：签名倒计时卡片（中文，桌面小组件风格）
+// 在 LC 界面里显示一张小组件风格的卡片：圆环进度 + 剩余天数大数字 +
+// 到期日期 + 状态文字，和桌面小组件一个样。到期时间直接读 LC 自己的
+// embedded.mobileprovision（描述文件），是真实值，续期后自动变。
+// 卡片可拖动，位置会记住；点卡片切换紧凑/详细两种样式。
 //
 // 安装：dylib 导入 LC 的 Tweaks 全局目录 → 签名 → 开发者设置开
 // 「Load Tweaks to LiveContainer Itself」→ 划掉 LC 重开。
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
-#import <objc/runtime.h>
+#import <QuartzCore/QuartzCore.h>
 
-static UILabel *gBadgeLabel = nil;
-static UIView *gBadgeView = nil;
-static BOOL gExpanded = NO;
+static UIView *gCard = nil;
+static CAShapeLayer *gRingBg = nil;
+static CAShapeLayer *gRingFg = nil;
+static UILabel *gDaysLabel = nil;
+static UILabel *gTitleLabel = nil;
+static UILabel *gDetailLabel = nil;
+static BOOL gCompact = NO;
 static NSDate *gExpiry = nil;
 static NSDate *gCreation = nil;
 
-// 从 embedded.mobileprovision 里解析 ExpirationDate / CreationDate。
-// 描述文件是 CMS 签名包，中间嵌着一段 plist XML，截出来解析即可。
 static void LCCBLoadProfile(void) {
     NSString *path = [[NSBundle mainBundle] pathForResource:@"embedded" ofType:@"mobileprovision"];
     if (!path) return;
@@ -40,62 +43,82 @@ static void LCCBLoadProfile(void) {
 }
 
 static UIColor *LCCBColorForDays(double days) {
-    if (days < 0) return [UIColor systemRedColor];
     if (days < 1) return [UIColor systemRedColor];
     if (days < 2) return [UIColor systemOrangeColor];
     if (days <= 3) return [UIColor systemYellowColor];
     return [UIColor systemGreenColor];
 }
 
+static void LCCBLayout(void) {
+    if (!gCard) return;
+    CGFloat w = gCompact ? 96 : 150;
+    CGFloat h = gCompact ? 96 : 168;
+    gCard.bounds = CGRectMake(0, 0, w, h);
+
+    CGFloat ringSize = gCompact ? 64 : 92;
+    CGFloat cx = w / 2.0;
+    CGFloat cy = gCompact ? h / 2.0 : 62;
+    UIBezierPath *path = [UIBezierPath bezierPathWithArcCenter:CGPointMake(cx, cy)
+                                                        radius:ringSize / 2.0 - 5
+                                                    startAngle:-M_PI_2
+                                                      endAngle:M_PI * 1.5
+                                                     clockwise:YES];
+    gRingBg.path = path.CGPath;
+    gRingBg.frame = gCard.bounds;
+    gRingFg.path = path.CGPath;
+    gRingFg.frame = gCard.bounds;
+
+    gDaysLabel.frame = CGRectMake(0, cy - (gCompact ? 16 : 22), w, gCompact ? 32 : 44);
+    gDaysLabel.font = [UIFont boldSystemFontOfSize:gCompact ? 24 : 34];
+    gTitleLabel.frame = CGRectMake(0, cy + (gCompact ? 14 : 20), w, 16);
+    gTitleLabel.font = [UIFont systemFontOfSize:gCompact ? 10 : 11];
+    gDetailLabel.hidden = gCompact;
+    gDetailLabel.frame = CGRectMake(6, 118, w - 12, 44);
+}
+
 static void LCCBRefresh(void) {
-    if (!gBadgeLabel) return;
+    if (!gCard) return;
     if (!gExpiry) {
-        gBadgeLabel.text = @"签名：读不到描述文件";
-        gBadgeLabel.textColor = [UIColor systemRedColor];
+        gDaysLabel.text = @"?";
+        gDaysLabel.textColor = [UIColor systemRedColor];
+        gTitleLabel.text = @"读不到描述文件";
+        gDetailLabel.text = @"";
+        gRingFg.strokeEnd = 0;
         return;
     }
     NSTimeInterval left = [gExpiry timeIntervalSinceNow];
     double days = left / 86400.0;
-    long wholeDays = (long)floor(days);
+    long wholeDays = (long)floor(MAX(days, 0));
     long hours = (long)floor((left - wholeDays * 86400.0) / 3600.0);
     UIColor *color = LCCBColorForDays(days);
-    gBadgeLabel.textColor = color;
-    if (!gExpanded) {
-        gBadgeLabel.text = left <= 0 ? @"签名已过期！" : [NSString stringWithFormat:@"签名剩 %ld 天", wholeDays];
-    } else {
-        NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
-        fmt.dateFormat = @"M月d日 HH:mm";
-        NSString *expiryText = [fmt stringFromDate:gExpiry];
-        double usedRatio = 0;
-        if (gCreation && [gExpiry timeIntervalSinceDate:gCreation] > 0) {
-            usedRatio = [[NSDate date] timeIntervalSinceDate:gCreation] / [gExpiry timeIntervalSinceDate:gCreation];
-            usedRatio = MIN(1, MAX(0, usedRatio));
-        }
-        gBadgeLabel.text = left <= 0
-            ? [NSString stringWithFormat:@"签名已过期\n到期：%@\n马上去 SideStore 续期", expiryText]
-            : [NSString stringWithFormat:@"签名还剩 %ld 天 %ld 小时\n到期：%@\n已用 %.0f%%", wholeDays, hours, expiryText, usedRatio * 100];
-    }
-    [gBadgeView sizeToFit];
-    CGRect f = gBadgeView.frame;
-    f.size.width += 20;
-    f.size.height += 12;
-    UIWindow *window = gBadgeView.window;
-    if (window) {
-        f.origin.x = window.bounds.size.width - f.size.width - 12;
-        f.origin.y = window.bounds.size.height - f.size.height - 90;
-    }
-    gBadgeView.frame = f;
-}
 
-static void LCCBToggle(void) {
-    gExpanded = !gExpanded;
-    gBadgeLabel.numberOfLines = gExpanded ? 3 : 1;
-    LCCBRefresh();
+    double total = 7 * 86400.0;
+    if (gCreation && [gExpiry timeIntervalSinceDate:gCreation] > 0) {
+        total = [gExpiry timeIntervalSinceDate:gCreation];
+    }
+    double ratio = MIN(1, MAX(0, left / total));
+
+    gRingFg.strokeColor = color.CGColor;
+    gRingFg.strokeEnd = ratio;
+    gDaysLabel.textColor = color;
+    gDaysLabel.text = left <= 0 ? @"0" : [NSString stringWithFormat:@"%ld", wholeDays];
+    gTitleLabel.text = left <= 0 ? @"已过期" : @"签名剩余天数";
+
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.dateFormat = @"M月d日 HH:mm";
+    NSString *expiryText = [fmt stringFromDate:gExpiry];
+    NSString *status = left <= 0 ? @"马上去 SideStore 续期"
+        : days < 1 ? @"今天到期"
+        : days < 2 ? @"明天到期"
+        : days <= 3 ? @"快到期了" : @"状态正常";
+    gDetailLabel.text = [NSString stringWithFormat:@"%@\n还剩 %ld 天 %ld 小时\n%@ 到期", status, wholeDays, hours, expiryText];
+    gDetailLabel.textColor = [UIColor colorWithWhite:0.85 alpha:1];
 }
 
 @interface LCCertBadgeHelper : NSObject
 + (instancetype)shared;
 - (void)tap:(UITapGestureRecognizer *)recognizer;
+- (void)pan:(UIPanGestureRecognizer *)recognizer;
 @end
 
 @implementation LCCertBadgeHelper
@@ -105,7 +128,22 @@ static void LCCBToggle(void) {
     dispatch_once(&once, ^{ instance = [[LCCertBadgeHelper alloc] init]; });
     return instance;
 }
-- (void)tap:(UITapGestureRecognizer *)recognizer { LCCBToggle(); }
+- (void)tap:(UITapGestureRecognizer *)recognizer {
+    gCompact = !gCompact;
+    LCCBLayout();
+    LCCBRefresh();
+}
+- (void)pan:(UIPanGestureRecognizer *)recognizer {
+    UIView *view = recognizer.view;
+    CGPoint t = [recognizer translationInView:view.superview];
+    view.center = CGPointMake(view.center.x + t.x, view.center.y + t.y);
+    [recognizer setTranslation:CGPointZero inView:view.superview];
+    if (recognizer.state == UIGestureRecognizerStateEnded) {
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        [ud setDouble:view.center.x forKey:@"LCCertBadgeCenterX"];
+        [ud setDouble:view.center.y forKey:@"LCCertBadgeCenterY"];
+    }
+}
 @end
 
 static void LCCBInstall(void) {
@@ -124,30 +162,67 @@ static void LCCBInstall(void) {
         });
         return;
     }
-    if (gBadgeView && gBadgeView.window == window) return;
+    if (gCard && gCard.window == window) return;
 
-    gBadgeView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 120, 32)];
-    gBadgeView.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.72];
-    gBadgeView.layer.cornerRadius = 10;
-    gBadgeView.layer.masksToBounds = YES;
+    gCard = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 150, 168)];
+    gCard.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.78];
+    gCard.layer.cornerRadius = 20;
+    gCard.layer.masksToBounds = YES;
+    gCard.layer.borderWidth = 0.5;
+    gCard.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.18].CGColor;
 
-    gBadgeLabel = [[UILabel alloc] initWithFrame:gBadgeView.bounds];
-    gBadgeLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    gBadgeLabel.textAlignment = NSTextAlignmentCenter;
-    gBadgeLabel.font = [UIFont boldSystemFontOfSize:13];
-    gBadgeLabel.numberOfLines = 1;
-    [gBadgeView addSubview:gBadgeLabel];
+    gRingBg = [CAShapeLayer layer];
+    gRingBg.fillColor = [UIColor clearColor].CGColor;
+    gRingBg.strokeColor = [[UIColor whiteColor] colorWithAlphaComponent:0.15].CGColor;
+    gRingBg.lineWidth = 7;
+    gRingBg.lineCap = kCALineCapRound;
+    [gCard.layer addSublayer:gRingBg];
+
+    gRingFg = [CAShapeLayer layer];
+    gRingFg.fillColor = [UIColor clearColor].CGColor;
+    gRingFg.strokeColor = [UIColor systemGreenColor].CGColor;
+    gRingFg.lineWidth = 7;
+    gRingFg.lineCap = kCALineCapRound;
+    gRingFg.strokeEnd = 1;
+    [gCard.layer addSublayer:gRingFg];
+
+    gDaysLabel = [[UILabel alloc] init];
+    gDaysLabel.textAlignment = NSTextAlignmentCenter;
+    [gCard addSubview:gDaysLabel];
+
+    gTitleLabel = [[UILabel alloc] init];
+    gTitleLabel.textAlignment = NSTextAlignmentCenter;
+    gTitleLabel.textColor = [UIColor colorWithWhite:0.75 alpha:1];
+    [gCard addSubview:gTitleLabel];
+
+    gDetailLabel = [[UILabel alloc] init];
+    gDetailLabel.textAlignment = NSTextAlignmentCenter;
+    gDetailLabel.numberOfLines = 3;
+    gDetailLabel.font = [UIFont systemFontOfSize:11];
+    [gCard addSubview:gDetailLabel];
 
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc]
         initWithTarget:[LCCertBadgeHelper shared] action:@selector(tap:)];
-    [gBadgeView addGestureRecognizer:tap];
-    gBadgeView.userInteractionEnabled = YES;
+    [gCard addGestureRecognizer:tap];
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc]
+        initWithTarget:[LCCertBadgeHelper shared] action:@selector(pan:)];
+    [gCard addGestureRecognizer:pan];
+    gCard.userInteractionEnabled = YES;
 
-    [window addSubview:gBadgeView];
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    double savedX = [ud doubleForKey:@"LCCertBadgeCenterX"];
+    double savedY = [ud doubleForKey:@"LCCertBadgeCenterY"];
+    if (savedX > 0 && savedY > 0) {
+        gCard.center = CGPointMake(savedX, savedY);
+    } else {
+        gCard.center = CGPointMake(window.bounds.size.width - 87, window.bounds.size.height - 190);
+    }
+
+    [window addSubview:gCard];
     LCCBLoadProfile();
+    LCCBLayout();
     LCCBRefresh();
 
-    // 每小时刷新一次
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_BACKGROUND, 0), ^{
