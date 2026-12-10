@@ -38,8 +38,8 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0
-          name: LCCertBadge v1.0.0
+          tag_name: v1.1.0
+          name: LCCertBadge v1.1.0
           body: |
-            LiveContainer 签名倒计时徽标（中文）：在 LC 界面右下角显示证书剩余天数，读真实描述文件，续期后自动更新。导入 LC 的 Tweaks 全局目录、签名、开启 Load Tweaks to LiveContainer Itself 后重启生效。
+            LiveContainer 签名倒计时卡片（中文，小组件风格）：在 LC 界面里显示圆环进度、剩余天数与到期日期，读真实描述文件，续期后自动更新。卡片可拖动，点按切换紧凑/详细。导入 LC 的 Tweaks 全局目录、签名、开启 Load Tweaks to LiveContainer Itself 后重启生效。
           files: LCCertBadge.dylib
